@@ -1,0 +1,7 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "The SHA-256 of our public OpenAPI document, stamped in each client. It is not a secret."
+regexTarget = "line"
+regexes = ['''(?i)openapi_?sha256 = "[0-9a-f]{64}"''']

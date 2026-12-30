@@ -1,0 +1,23 @@
+{
+  "name": "@xtarwall/cli",
+  "version": "0.1.0",
+  "description": "Xtarwall from your terminal and your CI: findings, checks, incidents, evidence and exit codes a pipeline can use.",
+  "keywords": ["xtarwall", "security", "appsec", "cli", "ci"],
+  "homepage": "https://xtarwall.com",
+  "bugs": { "url": "https://github.com/xtarwall/xtarwall-sdk/issues" },
+  "repository": { "type": "git", "url": "git+https://github.com/xtarwall/xtarwall-sdk.git", "directory": "cli" },
+  "license": "Apache-2.0",
+  "author": "Xtarwall",
+  "type": "module",
+  "bin": { "xtarwall": "dist/bin.js" },
+  "files": ["dist/", "README.md", "LICENSE"],
+  "engines": { "node": ">=20" },
+  "publishConfig": { "access": "public" },
+  "scripts": {
+    "build": "node -e \"fs.rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json",
+    "prepack": "npm run build",
+    "test": "node --experimental-strip-types --no-warnings --test test/*.test.ts"
+  },
+  "dependencies": { "@xtarwall/sdk": "0.1.0" },
+  "devDependencies": { "@types/node": "20.19.0", "typescript": "7.0.2" }
+}
