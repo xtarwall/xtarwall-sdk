@@ -10,7 +10,7 @@ function run(argv: string[], answers: (url: URL, init: RequestInit) => [number, 
   const fetchImpl = (async (u: string, init: RequestInit) => { const url = new URL(u); calls.push({ url, init }); const [status, body] = answers(url, init); return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } }); }) as unknown as typeof fetch;
   return main(argv, { out: (s) => out.push(s), err: (s) => out.push(s), env: { XTARWALL_API_KEY: KEY, XTARWALL_URL: "https://console.example.com", ...env }, sleep: async (ms) => { t += ms; }, now: () => t, fetch: fetchImpl }).then((code) => ({ code, text: out.join("\n"), calls }));
 }
-const finished = (confirmed: number, by: Record<string, number>) => ({ done: true, result: "available", findings: { confirmed, bySeverity: by } }) as never;
+const finished = (confirmed: number, by: Record<string, number>) => ({ done: true, result: "available", findings: { confirmed, bySeverity: by }, attacks: { ran: 24, planned: 24 } }) as never;
 
 test("exit codes: 0 only for a finished check with a readable result and nothing at the level", () => {
   assert.equal(verdict(finished(0, {}), "any"), 0); assert.equal(verdict(finished(1, { low: 1 }), "any"), 1);

@@ -1,6 +1,6 @@
 {
   "name": "@xtarwall/cli",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Xtarwall from your terminal and your CI: findings, checks, incidents, evidence and exit codes a pipeline can use.",
   "keywords": ["xtarwall", "security", "appsec", "cli", "ci"],
   "homepage": "https://xtarwall.com",

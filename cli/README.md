@@ -47,17 +47,27 @@ xtarwall check start --watch --fail-on high --id "build-$BUILD_ID"
 ```
 
 In GitHub Actions the repository and the commit are read by themselves, for a pull request its head commit. In every other pipeline add `--repo` and
-`--sha`, for example `--repo owner/name --sha "$GIT_COMMIT"`. Without them the command stops with code 4 and starts nothing.
+`--sha`, for example `--repo owner/name --sha "$GIT_COMMIT"`. Without them, or when one of them is empty because a variable is not set, the
+command stops with code 4 and starts nothing. `check watch <id>` in a pipeline needs `--sha` too, so that a result of another commit never passes.
+
+GitHub Actions: run it on `push`, `pull_request`, `merge_group`, `schedule`, `workflow_dispatch`, `release`, `create`, `deployment` or
+`deployment_status`, or on `workflow_run` after one of these. For other events, such as a comment on a pull request, GitHub names the newest
+commit of the main branch and not the change. There the command stops with code 4, also with `--sha`.
 
 | Exit code | Meaning |
 |---|---|
 | 0 | Done, or the check finished with nothing proven at your `--fail-on` level |
 | 1 | The check finished and proved a finding at that level or above |
 | 2 | No answer: wrong use, no key, refused, not reachable, stopped or out of time. Never treat it as a pass |
-| 4 | Your commit was not tested: none was named, no owner turned on Credits for your CI, it was a demo check, or the console did not confirm your commit |
+| 4 | Your commit was not tested, or nobody can say that it was: none was named, the event names no commit, no attack ran, no owner turned on Credits for your CI, it was a demo check, or the console did not confirm your commit |
 | 5 | The check was only started, without `--watch`. There is no result yet, so it is not a pass |
 
 `--fail-on` takes `any` (the default), `low`, `medium`, `high` or `critical`. A proven finding without a severity always counts.
+
+## Coming from 0.2.0
+
+Version 0.2.0 could pass in two cases it should not: an empty `--sha` switched the comparison of the commit off in `check watch`, and a
+workflow started by a comment tested the main branch. 0.2.1 stops with code 4 in both. Please update.
 
 ## Coming from 0.1.0
 

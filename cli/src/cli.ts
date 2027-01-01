@@ -4,13 +4,15 @@
 // Exit codes: 0 = done, or a check that finished with nothing proven at the --fail-on level
 //             1 = a check finished and proved a finding at that level or above
 //             2 = no answer: wrong use, no key, refused, unavailable, stopped or timed out. Never treat 2 as a pass.
-//             4 = your commit was not tested: none was named, Credits for CI are not turned on, or it was a demo check
+//             4 = your commit was not tested, or nobody can say that it was: none was named, an empty --sha, an event that names no
+//                 commit, Credits for CI are not turned on, or it was a demo check
+// An option that is given counts as given, also when it is empty: a variable that is not set never switches a comparison off.
 import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { XtarwallClient, XtarwallError, type Run } from "@xtarwall/sdk";
 
-export const VERSION = "0.2.0";
+export const VERSION = "0.2.1";
 const HELP = `xtarwall ${VERSION}
 
   xtarwall whoami                      what your key may do
@@ -53,19 +55,32 @@ class Usage extends Error {}
 /** nothing of the customer's own was tested: never 0, with its own exit code */
 class Untested extends Error {}
 const DEMO_LINE = "DEMO CHECK: this runs on the Xtarwall sample app. It says nothing about your app and never lets a build pass.";
+/** The events for which GitHub documents GITHUB_SHA as the commit the workflow is about (read 1 Jan 2027):
+ *  https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows
+ *  For most others, such as issue_comment on a pull request, it is the newest commit of the default branch and not the change. */
+const EVENTS = ["push", "create", "release", "merge_group", "schedule", "workflow_dispatch", "deployment", "deployment_status"];
+/** The same for GitLab (docs.gitlab.com/ci/jobs/job_rules, CI_PIPELINE_SOURCE). A chat command or a scan of GitLab's own is about no change. */
+const SOURCES = ["push", "web", "webide", "api", "schedule", "trigger", "pipeline", "parent_pipeline", "merge_request_event", "external_pull_request_event"];
+const noCommit = (event: unknown) => new Untested(`The event "${clean(event)}" does not say which commit it is about, so the newest commit of the main branch could be tested instead of your change. Run this step on push or pull_request.`);
 /** The repository and commit this pipeline runs for. GitHub Actions only, as its variables name both for sure. On a pull request
- *  GITHUB_SHA is a merge commit that GitHub made up, so the head commit is read from the event. */
+ *  GITHUB_SHA is a merge commit that GitHub made up, so the head commit is read from the event. An event that is not on the list
+ *  and carries no head commit stops, also when --sha is given. */
 function pipeline(env: Io["env"]): { repo?: string; sha?: string } {
   if (env.GITHUB_ACTIONS !== "true") { otherOrigin(env); return {}; }
-  const repo = env.GITHUB_REPOSITORY, event = env.GITHUB_EVENT_NAME ?? "", pr = event.startsWith("pull_request");
-  if (!pr && event !== "workflow_run") return { repo, sha: env.GITHUB_SHA };
-  let head: { sha?: unknown; repo?: { full_name?: unknown } | null } = {};
-  try {
-    const e = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH ?? "", "utf8"));
-    head = (pr ? e.pull_request?.head : { sha: e.workflow_run?.head_sha, repo: e.workflow_run?.head_repository }) ?? {};
-  } catch { /* said below */ }
-  sameOrigin(head.repo?.full_name, repo);
-  if (typeof head.sha !== "string") throw new Untested("The head commit of this change cannot be read.");
+  const repo = env.GITHUB_REPOSITORY, event = env.GITHUB_EVENT_NAME ?? "";
+  type Head = { sha?: unknown; repo?: { full_name?: unknown } | null };
+  let e: { deleted?: unknown; pull_request?: { head?: Head | null } | null; workflow_run?: { event?: unknown; head_sha?: unknown; head_repository?: Head["repo"] } | null } = {};
+  try { e = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH ?? "", "utf8")) ?? {}; } catch { /* said below */ }
+  if (EVENTS.includes(event)) {
+    if (event === "push" && e.deleted === true) throw new Untested("This push deleted a branch or a tag, so there is no change to test.");
+    return { repo, sha: env.GITHUB_SHA };
+  }
+  const run = event === "workflow_run" ? e.workflow_run ?? {} : null, head: Head | null | undefined = run ? { sha: run.head_sha, repo: run.head_repository } : e.pull_request?.head;
+  if (!head && !event.startsWith("pull_request")) throw noCommit(event);
+  sameOrigin(head?.repo?.full_name, repo);
+  // the run that came before has the same trap: started by a comment, its head commit is the main branch
+  if (run && !(typeof run.event === "string" && (EVENTS.includes(run.event) || run.event.startsWith("pull_request")))) throw noCommit(run.event ?? "workflow_run");
+  if (typeof head?.sha !== "string" || !head.sha) throw new Untested("The head commit of this change cannot be read.");
   return { repo, sha: head.sha };
 }
 const UNREADABLE = "Where this change comes from cannot be read. A change from a fork is never run, so nothing was started.", FORK = "Code from a fork is never run.";
@@ -76,6 +91,7 @@ function sameOrigin(from: unknown, to: unknown): void {
 }
 /** the same look for the other pipelines (integrations/ci/xtarwall-run.sh has it too). The console asks the code host in any case. */
 function otherOrigin(e: Io["env"]): void {
+  if (e.GITLAB_CI === "true" && !SOURCES.includes(e.CI_PIPELINE_SOURCE ?? "")) throw noCommit(e.CI_PIPELINE_SOURCE);
   if (e.CI_MERGE_REQUEST_IID || e.CI_PIPELINE_SOURCE === "merge_request_event") return sameOrigin(e.CI_MERGE_REQUEST_SOURCE_PROJECT_PATH, e.CI_MERGE_REQUEST_PROJECT_PATH);
   if (e.CI_EXTERNAL_PULL_REQUEST_IID || e.CI_PIPELINE_SOURCE === "external_pull_request_event") return sameOrigin(e.CI_EXTERNAL_PULL_REQUEST_SOURCE_REPOSITORY, e.CI_EXTERNAL_PULL_REQUEST_TARGET_REPOSITORY);
   const azure = e.SYSTEM_PULLREQUEST_PULLREQUESTID || e.BUILD_REASON === "PullRequest", azureFork = (e.SYSTEM_PULLREQUEST_ISFORK ?? "").toLowerCase();
@@ -83,8 +99,11 @@ function otherOrigin(e: Io["env"]): void {
   if ((azure && azureFork === "true") || (circle && (e.CIRCLE_PR_USERNAME || e.CIRCLE_PR_REPONAME || e.CIRCLE_PR_NUMBER || circleAt.startsWith("pull/"))) || (e.CHANGE_ID && e.CHANGE_FORK)) throw new Untested(`This change comes from a fork. ${FORK}`);
   if ((azure && azureFork !== "false") || (circle && !circleAt) || (e.CHANGE_ID && !e.CHANGE_BRANCH) || e.BITBUCKET_PR_ID) throw new Untested(UNREADABLE);
 }
+/** any pipeline: there a result without a commit to compare it with is never a pass */
+const inPipeline = (e: Io["env"]): boolean => (!!e.CI && !/^(false|0)$/i.test(e.CI)) || ["GITHUB_ACTIONS", "GITLAB_CI", "CIRCLECI", "TF_BUILD", "JENKINS_URL", "BITBUCKET_BUILD_NUMBER", "TEAMCITY_VERSION", "CODEBUILD_BUILD_ID"].some((k) => !!e[k]);
 /** repo and sha of this start, from the options or the pipeline. A merge commit given by hand on a pull request becomes its head. */
 function commitOf(env: Io["env"], repo?: string, sha?: string): { repo: string; sha: string } {
+  for (const [name, v] of [["--repo", repo], ["--sha", sha]] as const) if (v !== undefined && !v.trim()) throw new Untested(`${name} is empty. Is the variable set in your pipeline?`);
   const p = pipeline(env), r = repo ?? p.repo, s = (sha && !(p.sha && sha.toLowerCase() === env.GITHUB_SHA) ? sha : p.sha ?? sha)?.toLowerCase();
   if (!r || !s) throw new Untested("No repository or no commit is named. Add --repo owner/name and --sha with the full commit id. GitHub Actions gives both by itself. To try it on our sample app add --demo.");
   if (!/^[0-9a-f]{40}$/.test(s)) throw new Untested("--sha must be the full commit id, 40 characters.");
@@ -107,10 +126,11 @@ function address(raw: string): string {
   if (u.username || u.password || (u.protocol !== "https:" && !(u.protocol === "http:" && local))) throw new Usage("--url must start with https:// (http:// only for this machine)");
   return u.origin;
 }
-/** 0, 1, 2 or 4 for a finished run. Anything that is not a readable result is 2, a run in which no attack ran is 4. */
+const ranOf = (r: Run): unknown => (r.attacks as { ran?: unknown } | null | undefined)?.ran;
+/** 0, 1, 2 or 4 for a finished run. Anything that is not a readable result is 2, a run in which no attack ran (or nobody knows) is 4. */
 export function verdict(r: Run, failOn: string): number {
   if (r.done !== true || r.result !== "available" || !r.findings || typeof r.findings.confirmed !== "number") return 2;
-  const none = (r.attacks as { ran?: unknown } | null | undefined)?.ran === 0; // not one attack ran: nothing was tested, whatever the counts say
+  const ran = ranOf(r), none = typeof ran !== "number" || !(ran > 0); // not one attack ran, or the console does not know: whatever the counts say, nobody can call it tested
   if (r.findings.confirmed === 0) return none ? 4 : 0;
   if (failOn === "any") return 1;
   const by = (r.findings.bySeverity ?? {}) as Record<string, unknown>;
@@ -133,6 +153,9 @@ export async function main(argv: string[], io: Io): Promise<number> {
     if (o.help || a[0] === "help" || !a.length) { io.out(HELP); return a.length || o.help ? 0 : 2; }
     const cmd = a[0];
     if (Object.hasOwn(HUMAN, cmd)) { io.err(`This is only for a signed-in person. Do it in the console under ${HUMAN[cmd]}. No key can do it.`); return 2; }
+    // a variable that is not set: never the same as leaving the option out (--repo and --sha of a check are code 4, see commitOf)
+    for (const [k, v] of Object.entries(o)) if (typeof v === "string" && !v.trim() && !(cmd === "check" && (k === "repo" || k === "sha"))) throw new Usage(`--${k} is empty. Is the variable set?`);
+    if (a.some((w) => !w.trim())) throw new Usage(`a word after "${clean(cmd)}" is empty. Is the variable set?`);
     const int = (v: string | undefined, name: string, min: number, max: number) => {
       if (v === undefined) return undefined;
       if (!/^[0-9]{1,8}$/.test(v) || Number(v) < min || Number(v) > max) throw new Usage(`--${name} must be a whole number from ${min} to ${max}`);
@@ -177,7 +200,7 @@ export async function main(argv: string[], io: Io): Promise<number> {
               if (r.consoleUrl) io.out(clean(r.consoleUrl));
             }
             if (other) io.err(r.demo === true ? "STOPPED, your app was not tested: this was a demo check on the Xtarwall sample app." : `STOPPED: this result is not for ${sha ? `commit ${sha}` : "a commit"} of your app.`);
-            else if (code === 4) io.err("STOPPED, your commit was not tested: not one attack ran. Check that your app answers, then start a new check.");
+            else if (code === 4) io.err(`STOPPED, your commit was not tested: ${ranOf(r) === 0 ? "not one attack ran" : "the console does not say that any attack ran"}. Check that your app answers, then start a new check.`);
             return code;
           }
           if (r.label !== last) { last = String(r.label ?? ""); io.err(`${clean(r.label)}...`); }
@@ -210,11 +233,11 @@ export async function main(argv: string[], io: Io): Promise<number> {
         args(2, 3);
         if (a[1] === "watch") {
           args(3);
-          // in a pipeline (or with --sha) the result must be for that commit
-          return await watch(a[2], o.sha ?? io.env.GITHUB_ACTIONS === "true" ? commitOf(io.env, o.repo ?? "-", o.sha).sha : undefined);
+          // in a pipeline, or when --sha or --repo is there at all (also empty), the result must be for that commit
+          return await watch(a[2], o.sha !== undefined || o.repo !== undefined || inPipeline(io.env) ? commitOf(io.env, o.repo ?? "-", o.sha).sha : undefined);
         }
         if (a[1] !== "start") throw new Usage('use "check start [host]" or "check watch <id>"');
-        if (o.demo && (o.repo || o.sha)) throw new Usage("--demo runs on our sample app, so it takes no --repo and no --sha");
+        if (o.demo && (o.repo !== undefined || o.sha !== undefined)) throw new Usage("--demo runs on our sample app, so it takes no --repo and no --sha");
         if (o.demo && !a[2]) throw new Usage("a demo check needs a host");
         if (o.demo) io.err(DEMO_LINE);
         const src = o.demo ? null : commitOf(io.env, o.repo, o.sha);
@@ -234,7 +257,8 @@ export async function main(argv: string[], io: Io): Promise<number> {
           return 5;
         }
         io.err(what);
-        return await watch(id, src?.sha);
+        const code = await watch(id, src?.sha);
+        return src || code === 2 ? code : 4; // a demo check never ends with 0, whatever the console answers
       }
       case "incidents": { args(1, 2); if (a[1]) return raw(await x.getIncident({ id: a[1] })); const v = await x.listIncidents(); return show(v, () => table(["INCIDENT", "OPENED", "LAST SEEN", "REQUESTS", "BLOCKED"], v.data.map((i) => [i.id, i.openedAt, i.lastSeenAt, i.events, i.blocked]))); }
       case "timelines": { args(1, 2); if (a[1]) return raw(await x.getIncidentTimeline({ id: a[1] })); const v = await x.listIncidentTimelines(); return show(v, () => table(["INCIDENT", "DETECTED", "STEPS"], v.data.map((t) => [t.id, t.detectedAt, t.entryCount]))); }
