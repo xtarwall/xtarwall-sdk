@@ -1,0 +1,247 @@
+# The clients and the command line, published from GitHub with short-lived sign-in (OIDC, "trusted publishing"): no registry token
+# exists anywhere, and npm and PyPI show which commit and which run a version came from.
+#
+#   pull_request        test and build all three packages and compare each with the commit. Read-only token, no secret, nothing leaves.
+#   push of a tag       one package per tag: typescript/vX.Y.Z (npm @xtarwall/sdk), python/vX.Y.Z (PyPI xtarwall-sdk),
+#                       cli/vX.Y.Z (npm @xtarwall/cli). The tag must match the package's version and sit on main. Then
+#                       1. attest: the SBOM (CycloneDX) and the signed statement of origin go on the GitHub Release;
+#                       2. npm or pypi: waits for a person in the environment "release", then publishes.
+#   The Go client is released by its tag alone (go/vX.Y.Z), so nothing here runs for it. Publish the TypeScript client
+#   before a command line that needs it.
+#
+# The publish jobs stay off until the repository variable TRUSTED_PUBLISH is "on", and they refuse to start when the
+# environment "release" does not ask for a reviewer or accepts any branch. Until then a release by hand works as before; a version
+# that is already on a registry is left alone. Never rename this file or the environment: the registries trust them by name.
+#
+# Packages are built in a job with no rights. The jobs that may publish run no code of this repository or of a dependency.
+name: Publish packages
+on:
+  push:
+    tags: ["typescript/v[0-9]+.[0-9]+.[0-9]+", "python/v[0-9]+.[0-9]+.[0-9]+", "cli/v[0-9]+.[0-9]+.[0-9]+"]
+  pull_request:
+permissions: {}
+concurrency:
+  group: sdk-publish-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+env:
+  NODE_VERSION: "26.15.0"
+jobs:
+  gate:
+    name: tag on main, environment guarded
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read        # read the rules of the environment "release"
+    outputs:
+      publish: ${{ steps.gate.outputs.publish }}
+      what: ${{ steps.gate.outputs.what }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SWITCH: ${{ vars.TRUSTED_PUBLISH }}
+        run: |
+          set -euo pipefail
+          echo "publish=false" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_EVENT_NAME" != "push" ]; then echo "what=typescript python cli" >> "$GITHUB_OUTPUT"; echo "pull request: build and compare only"; exit 0; fi
+          what="${GITHUB_REF_NAME%%/v*}"; v="${GITHUB_REF_NAME#*/v}"
+          case "$what" in
+            typescript|cli) have="$(node -p 'require("./" + process.argv[1] + "/package.json").version' "$what")" ;;
+            python) have="$(python3 -I -c 'import tomllib; print(tomllib.load(open("python/pyproject.toml", "rb"))["project"]["version"])')" ;;
+            *) echo "::error::$GITHUB_REF_NAME is not a package of this repository"; exit 1 ;;
+          esac
+          [ "$v" = "$have" ] || { echo "::error::tag $GITHUB_REF_NAME does not match the version $have in $what/"; exit 1; }
+          git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main || { echo "::error::$GITHUB_REF_NAME is not on main"; exit 1; }
+          echo "what=$what" >> "$GITHUB_OUTPUT"
+          if [ "$SWITCH" != "on" ]; then echo "::notice::TRUSTED_PUBLISH is not on: nothing is published from here, publish by hand"; exit 0; fi
+          # a job that names an environment nobody made gets one without rules, so look before any job names it
+          gh api "repos/$GITHUB_REPOSITORY/environments/release" --jq '
+            ([.protection_rules[] | select(.type == "required_reviewers") | .reviewers | length] | add // 0) > 0
+            and .deployment_branch_policy.custom_branch_policies == true' | grep -qx true \
+            || { echo "::error::the environment release must ask for a reviewer and accept selected tags only"; exit 1; }
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: test, build, compare with the commit, SBOM
+    needs: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      plan: ${{ steps.pack.outputs.plan }}
+      sums: ${{ steps.pack.outputs.sums }}
+    env:
+      WHAT: ${{ needs.gate.outputs.what }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install (pinned by lock file, no install scripts)
+        run: |
+          set -euo pipefail
+          for d in typescript cli; do (cd "$d" && npm ci --ignore-scripts --no-audit --no-fund); done
+          pip install --quiet --only-binary=:all: --require-hashes -r scripts/release/python-build-requirements.txt
+      - name: Tests
+        run: |
+          set -euo pipefail
+          for d in $WHAT; do
+            if [ "$d" = python ]; then python3 -m unittest discover -s python/tests; else (cd "$d" && npm test); fi
+          done
+      - id: pack
+        run: |
+          set -euo pipefail
+          mkdir release; plan="$RUNNER_TEMP/plan.tsv"; : > "$plan"; needs=()
+          check() { python3 -I scripts/release/check_package.py --tree "$1" --name "$2" --version "$3" "${@:4}"; }
+          for d in $WHAT; do
+            if [ "$d" = python ]; then
+              v="$(python3 -I -c 'import tomllib; print(tomllib.load(open("python/pyproject.toml", "rb"))["project"]["version"])')"
+              python3 -m build --no-isolation --outdir release/pypi python
+              check python xtarwall-sdk "$v" "release/pypi/xtarwall_sdk-$v-py3-none-any.whl"
+              check python xtarwall-sdk "$v" "release/pypi/xtarwall_sdk-$v.tar.gz"
+              printf 'pypi\txtarwall-sdk\t%s\tpython\n' "$v" >> "$plan"
+              continue
+            fi
+            name="$(node -p 'require("./" + process.argv[1] + "/package.json").name' "$d")"; v="$(node -p 'require("./" + process.argv[1] + "/package.json").version' "$d")"
+            file="${name#@}"; file="${file/\//-}-$v.tgz"
+            mkdir -p release/npm "$RUNNER_TEMP/first"
+            (cd "$d" && npm run build && npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/first")
+            (cd "$d" && npm run build && npm pack --ignore-scripts --pack-destination "$GITHUB_WORKSPACE/release/npm")
+            cmp "$RUNNER_TEMP/first/$file" "release/npm/$file"
+            check "$d" "$name" "$v" --built 'dist/[a-z]+\.(js|d\.ts)' "release/npm/$file"
+            printf 'npm\t%s\t%s\t%s\n' "$name" "$v" "$d" >> "$plan"
+            if [ "$d" = cli ]; then needs=(--needs "pkg:npm/%40xtarwall/cli@$v" "pkg:npm/%40xtarwall/sdk@$(node -p 'require("./cli/package.json").dependencies["@xtarwall/sdk"]')"); fi
+          done
+          git diff --exit-code
+          python3 -I scripts/release/sbom.py --name xtarwall-sdk --version "${GITHUB_REF_NAME##*/}" --repo xtarwall/xtarwall-sdk \
+            --packages "$plan" --files release "${needs[@]}" > "$RUNNER_TEMP/sbom.cdx.json"
+          mv "$RUNNER_TEMP/sbom.cdx.json" release/sbom.cdx.json
+          {
+            echo "plan=$(cut -f1-3 "$plan" | tr '\t\n' ' ;')"
+            echo "sums<<END_OF_SUMS"; (cd release && find . -type f | LC_ALL=C sort | xargs sha256sum); echo "END_OF_SUMS"
+          } | tee -a "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages
+          path: release/
+          if-no-files-found: error
+          retention-days: 30
+
+  attest:
+    name: SBOM and origin on the GitHub Release
+    needs: [gate, build]
+    if: github.event_name == 'push' && needs.build.outputs.plan != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write        # make the tag's GitHub Release when there is none, and attach files to it
+      id-token: write        # sign the attestations
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packages
+          path: release
+      - name: The files are the ones the build job made
+        env:
+          SUMS: ${{ needs.build.outputs.sums }}
+        run: cd release && printf '%s\n' "$SUMS" | sha256sum --strict -c -
+      - id: origin
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: release/**/*.*
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: release/**/*.*
+          sbom-path: release/sbom.cdx.json
+      - name: Attach to the GitHub Release of this tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE: ${{ steps.origin.outputs.bundle-path }}
+        run: |
+          set -euo pipefail
+          stem="${GITHUB_REF_NAME/\//-}"
+          mkdir attach && cp release/sbom.cdx.json "attach/$stem.cdx.json" && cp "$BUNDLE" "attach/$stem.intoto.jsonl"
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --latest=false --title "$GITHUB_REF_NAME" \
+                 --notes "What changed: see the changelog or README in the repository. Attached: the SBOM (CycloneDX) and the signed statement of where the packages were built."
+          have="$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+          for f in "$stem.cdx.json" "$stem.intoto.jsonl"; do
+            if printf '%s\n' "$have" | grep -qxF "$f"; then echo "$f is already on the release; left as it is"; continue; fi
+            gh release upload "$GITHUB_REF_NAME" "attach/$f" --repo "$GITHUB_REPOSITORY"
+          done
+
+  npm:
+    needs: [gate, build]
+    if: github.event_name == 'push' && needs.gate.outputs.publish == 'true' && needs.gate.outputs.what != 'python'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: release
+      url: https://www.npmjs.com/org/xtarwall
+    permissions:
+      id-token: write        # sign in to the registry as this workflow
+    steps:
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packages
+          path: release
+      - name: The files are the ones the build job made
+        env:
+          SUMS: ${{ needs.build.outputs.sums }}
+        run: cd release && printf '%s\n' "$SUMS" | sha256sum --strict -c -
+      - name: Publish to npm (signed provenance)
+        env:
+          WHAT: ${{ needs.gate.outputs.what }}
+        run: |
+          set -euo pipefail
+          cd release/npm
+          case "$WHAT" in typescript) pkg=sdk ;; cli) pkg=cli ;; *) exit 1 ;; esac
+          v="${GITHUB_REF_NAME#*/v}"
+          code="$(curl -sS -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/@xtarwall%2F$pkg/$v")"
+          case "$code" in
+            200) echo "::notice::@xtarwall/$pkg $v is already on npm; nothing to do"; exit 0 ;;
+            404) ;;
+            *) echo "::error::npm answered $code"; exit 1 ;;
+          esac
+          npm publish "./xtarwall-$pkg-$v.tgz" --ignore-scripts --provenance --access public
+
+  pypi:
+    needs: [gate, build]
+    if: github.event_name == 'push' && needs.gate.outputs.publish == 'true' && needs.gate.outputs.what == 'python'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: release
+      url: https://pypi.org/project/xtarwall-sdk/
+    permissions:
+      id-token: write        # sign in to the registry as this workflow
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packages
+          path: release
+      - name: The files are the ones the build job made
+        env:
+          SUMS: ${{ needs.build.outputs.sums }}
+        run: cd release && printf '%s\n' "$SUMS" | sha256sum --strict -c -
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: release/pypi
+          skip-existing: true   # a version published by hand in the meantime is left alone
