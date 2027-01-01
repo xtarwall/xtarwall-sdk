@@ -1,6 +1,6 @@
 {
   "name": "@xtarwall/cli",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Xtarwall from your terminal and your CI: findings, checks, incidents, evidence and exit codes a pipeline can use.",
   "keywords": ["xtarwall", "security", "appsec", "cli", "ci"],
   "homepage": "https://xtarwall.com",
@@ -18,6 +18,6 @@
     "prepack": "npm run build",
     "test": "node --experimental-strip-types --no-warnings --test test/*.test.ts"
   },
-  "dependencies": { "@xtarwall/sdk": "0.1.0" },
+  "dependencies": { "@xtarwall/sdk": "0.2.0" },
   "devDependencies": { "@types/node": "20.19.0", "typescript": "7.0.2" }
 }

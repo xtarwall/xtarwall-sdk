@@ -1,8 +1,8 @@
 // GENERATED from the public OpenAPI document (https://console.xtarwall.com/api/v1/openapi.json). Do not edit by hand.
 // Xtarwall public API 1.0.0. No dependencies: it uses the runtime's own fetch.
-export const SDK_VERSION = "0.1.0";
+export const SDK_VERSION = "0.2.0";
 /** sha256 of the copy of the OpenAPI document this client was generated from (the served copy is laid out differently). */
-export const OPENAPI_SHA256 = "2f578207cac5483b42560d466d69deac40c5b59a5a9c8051de5e705b253313fd";
+export const OPENAPI_SHA256 = "b409c36397c041f285210db7508616d9d4a19c2c5044cc4aea63cf9e5f60b1e7";
 export const GENERATOR_VERSION = "1.2.0";
 export const API_VERSION = "1.0.0";
 /** How much of a response body is read by default (16 MiB); past it a call fails with "response_too_large". */
@@ -28,6 +28,7 @@ export type TlogSth = { v: 1 | 2; logId: string; treeSize: number; orgHash?: str
 export type TlogHead = { data: { sth: TlogSth; logPublicKey?: string; format: { leaf?: string; sth?: string; sthV2?: string; tree?: string } } };
 export type TlogInclusion = { data: { seq: number; leafIndex: number; treeSize: number; leaf: { kid?: string; seq?: number; rowHash?: string }; leafHash: string; proof: string[]; sth: TlogSth } };
 export type TlogConsistency = { data: { first: number; second: number; proof: string[]; firstSth: TlogSth; secondSth: TlogSth } };
+export type TlogStamp = { data: { state: "waiting" | "confirmed"; treeSize: number; stampedAt: string; bitcoin: { height?: number; time?: string } | null; file: string; ots: string; sth: TlogSth } };
 export type AppSizeList = { data: AppSize[]; applied: false; thresholds: { version?: string; draft?: boolean }; note?: string; listLimit?: number };
 export type AppSize = { app: string; checkId: string; measuredAt: string; proposedSize: "S" | "M" | "L" | "XL"; applied: false; reasons: string[]; thresholds: string; facts: { sourceFiles?: number; sourceBytes?: number; byLanguage?: { [key: string]: number }; routes?: number; services?: number; buildMinutes?: number | null; truncated?: boolean } };
 export type ApiErrorBody = { error: { code: string; message: string } };
@@ -43,11 +44,11 @@ export type GuardState = { data: { mode: "observe" | "block"; disabledRules: str
 export type FindingList = { data: Finding[]; total: number; limit: number; offset: number; exploitDetail: false };
 export type FindingOne = { data: Finding; exploitDetail: false };
 /** An XGuard check: state and outcome only (no billing flag, credits, rates or runner fault). */
-export type Check = { id: string; host: string; app: string; size: string; state: string; demo?: boolean; stopReason: string | null; outcome: string | null; reason: string | null; queuedAt: string | null; startedAt: string | null; endedAt: string | null; result?: { findings?: number | null; summary?: { executor?: string | number | boolean; checks?: string | number | boolean; reached?: string | number | boolean; copy?: string | number | boolean; unsigned?: string | number | boolean } } | null };
+export type Check = { id: string; host: string; app: string; size: string; state: string; demo?: boolean; stopReason: string | null; outcome: string | null; reason: string | null; queuedAt: string | null; startedAt: string | null; endedAt: string | null; attacks?: { ran?: number; planned?: number; didNotApply?: { id?: string; name?: string; needs?: string }[] } | null; complete?: boolean | null; note?: string; result?: { findings?: number | null; summary?: { executor?: string | number | boolean; checks?: string | number | boolean; reached?: string | number | boolean; copy?: string | number | boolean; unsigned?: string | number | boolean } } | null };
 export type CheckList = { data: Check[]; listLimit: 100 };
 export type CheckOne = { data: Check };
 export type EvidencePack = { data: Record<string, unknown>; exploitDetail: false };
-export type Incident = { id: string; openedAt: string; lastSeenAt: string; events: number; blocked: number; rules: string[]; country: string | null; asn: number | null };
+export type Incident = { id: string; openedAt: string; lastSeenAt: string; events: number; blocked: number; rules: string[]; country: string | null; asn: number | null; reportOnly?: true; leak?: true };
 export type IncidentList = { data: Incident[]; listLimit: 100 };
 export type IncidentOne = { data: Incident & { recorded: { id: string; ruleId: string; action: "observed" | "blocked"; method: string | null; observedAt: string; hits: number }[]; recordedLimit: number; truncated: boolean } };
 export type MarkerTouch = { id: string; markerId: string; markerType: "key" | "route" | "record" | "other"; firstSeenAt: string; lastSeenAt: string; hits: number; country: string | null; asn: number | null };
@@ -56,9 +57,10 @@ export type MarkerTouchList = { data: MarkerTouch[]; listLimit: 100 };
 /** An active slam. The route it denies is never returned. */
 export type Slam = { id: string; findingId: string; scope: "path" | "rule"; until: string; auto: boolean };
 export type SlamState = { data: Slam[]; slammable: { findingId: string; class: string | null; severity: string | null }[]; limits: { maxActive?: number; defaultSeconds?: number; minSeconds?: number; maxSeconds?: number } };
-export type RunStartRequest = { host: string };
-export type RunStarted = { data: { id: string; state?: string | null; replayed: boolean; consoleUrl: string | null } };
-export type Run = { id: string; host: string; demo?: boolean; state: string; label: string; text: string; active: boolean; done: boolean; outcome: string | null; queuedAt: string; startedAt: string | null; endedAt: string | null; findings: null | { confirmed: number; bySeverity: { critical?: number; high?: number; medium?: number; low?: number; unrated?: number }; suspected: number | null; notAssessed: number | null }; result: "available" | "unavailable" | null; resultReason: string | null; consoleUrl: string | null; exploitDetail: false };
+/** {repo, sha} with an optional host for your own app, or {host, demo: true} for a demo check on the sample app */
+export type RunStartRequest = { host?: string; repo?: string; sha?: string; demo?: true };
+export type RunStarted = { data: { id: string; state?: string | null; replayed: boolean; demo?: boolean; host?: string; repo?: string; sha?: string; consoleUrl: string | null } };
+export type Run = { id: string; host: string; demo?: boolean; sha?: string | null; state: string; label: string; text: string; active: boolean; done: boolean; outcome: string | null; queuedAt: string; startedAt: string | null; endedAt: string | null; findings: null | { confirmed: number; bySeverity: { critical?: number; high?: number; medium?: number; low?: number; unrated?: number }; suspected: number | null; notAssessed: number | null }; result: "available" | "demo" | "unavailable" | null; resultReason: string | null; attacks?: { ran?: number; planned?: number; didNotApply?: { id?: string; name?: string; needs?: string }[] } | null; complete?: boolean | null; consoleUrl: string | null; exploitDetail: false };
 export type RunOne = { data: Run };
 export type ProfileProposeRequest = { applicationId: string; stack?: string[]; surfaces?: string[] };
 export type ProfileProposal = { id?: string; applicationId?: string; version?: number; proposed?: { stack?: string[] | null; surfaces?: string[] | null }; previous?: { stack?: string[]; surfaces?: string[] }; agentWritten?: true; status?: "unreviewed" | "accepted" | "rejected"; reviewed?: boolean; writtenBy?: string; via?: "api-v1" | "mcp" | "a2a"; createdAt?: string; reviewedAt?: string | null; ledgerSeq?: number; contentSha256?: string };
@@ -184,7 +186,7 @@ export class XtarwallClient {
   private async exchange<T>(method: string, path: string, o: RequestParts, signal: AbortSignal): Promise<T> {
     let u = new URL(this.baseUrl + path);
     for (const [k, v] of Object.entries(o.query ?? {})) if (v !== undefined && v !== null) u.searchParams.set(k, String(v));
-    const h: Record<string, string> = { accept: "application/json", "user-agent": "xtarwall-sdk-typescript/0.1.0", ...this.extraHeaders };
+    const h: Record<string, string> = { accept: "application/json", "user-agent": "xtarwall-sdk-typescript/0.2.0", ...this.extraHeaders };
     for (const [k, v] of Object.entries(o.headers ?? {})) if (v !== undefined) h[k] = v;
     if (o.auth) { if (!this.#apiKey) throw new XtarwallError(0, "no_api_key", "this call needs an API key (ClientOptions.apiKey)", null); h.authorization = `Bearer ${this.#apiKey}`; }
     let body: string | undefined;
@@ -328,6 +330,11 @@ export class XtarwallClient {
   /** Proof that the log only grew between two tree heads. GET /api/v1/transparency-log/consistency. */
   async getTransparencyLogConsistency(params: { first: number; second?: number }): Promise<TlogConsistency> {
     return this.request<TlogConsistency>("GET", `/api/v1/transparency-log/consistency`, { query: { "first": params.first, "second": params.second }, auth: true });
+  }
+
+  /** Outside time stamp of one signed tree head. GET /api/v1/transparency-log/stamp. */
+  async getTransparencyLogStamp(params: { treeSize?: number } = {}): Promise<TlogStamp> {
+    return this.request<TlogStamp>("GET", `/api/v1/transparency-log/stamp`, { query: { "treeSize": params.treeSize }, auth: true });
   }
 
   /** List muted findings. GET /api/v1/finding-mutes. */

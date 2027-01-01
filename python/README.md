@@ -22,10 +22,10 @@ import time
 from xtarwall_sdk import DEFAULT_BASE_URL, XtarwallClient, XtarwallError
 
 xw = XtarwallClient(api_key=os.environ["XTARWALL_API_KEY"], base_url=os.environ.get("XTARWALL_BASE_URL", DEFAULT_BASE_URL))
-host = sys.argv[1]
+repo, sha = sys.argv[1], sys.argv[2]  # owner/name and the full commit id
 try:
     # One id per build (BUILD_ID is your pipeline's build number): a retry with the same id never starts a second check.
-    started = xw.start_run({"host": host}, idempotency_key=f"check-{host}-{os.environ.get('BUILD_ID') or int(time.time())}")
+    started = xw.start_run({"repo": repo, "sha": sha}, idempotency_key=f"check-{sha}-{os.environ.get('BUILD_ID') or int(time.time())}")
     print("check", started["data"]["id"], started["data"]["state"])
 
     run = xw.get_run(started["data"]["id"])
@@ -34,8 +34,8 @@ try:
     for f in xw.list_findings(limit=20)["data"]:
         print(f["severity"], f["class"], f["id"])
 
-    if len(sys.argv) > 2:
-        mute = xw.set_finding_mute({"findingId": sys.argv[2], "muted": True, "reason": "accepted_risk"})
+    if len(sys.argv) > 3:
+        mute = xw.set_finding_mute({"findingId": sys.argv[3], "muted": True, "reason": "accepted_risk"})
         print("muted", mute["data"]["findingId"])
 except XtarwallError as e:
     sys.exit(f"{e.status} {e.code} {e.message}")
@@ -44,14 +44,18 @@ except XtarwallError as e:
 Save it, then run it with your key in the environment. The finding id is optional:
 
 ```bash
-XTARWALL_API_KEY=xwk_... python check.py app.example.com [finding-id]
+XTARWALL_API_KEY=xwk_... python check.py owner/name $(git rev-parse HEAD) [finding-id]
 ```
 
 ## Before it works on your account
 
 - An owner or admin creates an API key in the console under Connect. Keep it on a server: never put it in a web page or an app.
-- Starting a check needs a key with the right "Start a check" (`runs:start`). The host must be verified in the console and an owner or admin must have
+- Starting a check needs a key with the right "Start a check" (`runs:start`). The site must be verified in the console and an owner or admin must have
   confirmed the authorization to test it. If something is missing, the error says what.
+- A check of your own app names `repo` and `sha` and uses Credits. An owner first turns on "Credits for checks your CI starts" in the console under
+  Settings. Add `host` when the repository is not linked to a site.
+- `host` with `demo` set to true starts a free demo check on the Xtarwall sample app. It says nothing about your app: never let a build pass on it. A
+  `host` alone, as in version 0.1.0, starts nothing.
 - Muting needs a key with the right "Mute and unmute a finding" (`findings:mute`). A muted finding is still listed and counted.
 
 ## Good to know

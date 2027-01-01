@@ -4,12 +4,13 @@
 // Exit codes: 0 = done, or a check that finished with nothing proven at the --fail-on level
 //             1 = a check finished and proved a finding at that level or above
 //             2 = no answer: wrong use, no key, refused, unavailable, stopped or timed out. Never treat 2 as a pass.
+//             4 = your commit was not tested: none was named, Credits for CI are not turned on, or it was a demo check
 import { randomUUID } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { XtarwallClient, XtarwallError, type Run } from "@xtarwall/sdk";
 
-export const VERSION = "0.1.0";
+export const VERSION = "0.2.0";
 const HELP = `xtarwall ${VERSION}
 
   xtarwall whoami                      what your key may do
@@ -21,7 +22,8 @@ const HELP = `xtarwall ${VERSION}
   xtarwall mute <finding id>           mute a finding (--reason accepted_risk, false_positive, wont_fix or other)
   xtarwall unmute <finding id>         undo it
   xtarwall checks [id]                 checks, or one of them
-  xtarwall check start <host>          start a check (--watch waits for the result)
+  xtarwall check start [host]          check your own app at one commit, in Credits. Add --watch to wait for the result
+  xtarwall check start <host> --demo   try it free on our sample app. It says nothing about your app
   xtarwall check watch <id>            wait for a check that is already running
   xtarwall incidents [id]              live defense incidents, or one of them
   xtarwall timelines [id]              incident timelines, or one of them
@@ -33,18 +35,61 @@ Options
   --json               print the API's answer as JSON
   --url <address>      a console of your own (or XTARWALL_URL)
   --limit, --offset    page through findings
+  --repo, --sha        the repository (owner/name) and the full commit id. GitHub Actions gives both by itself
   --fail-on <level>    any (default), low, medium, high or critical. Unrated findings always count
   --timeout <minutes>  how long --watch waits (default 60)
   --id <text>          the same text on every retry of one start, so a retry never starts a second check
 
 The key comes from XTARWALL_API_KEY. Make one in the console under Connect.
-Exit codes: 0 nothing proven, 1 a finding was proven, 2 no answer (never a pass).
+Without a host the site the repository is linked to is used. An owner turns on "Credits for checks your CI starts" in the console.
+Exit codes: 0 nothing proven, 1 a finding was proven, 2 no answer, 4 your commit was not tested,
+5 the check was started and nobody waited for its result (check start without --watch). Only 0 is a pass.
 `;
 const HUMAN: Record<string, string> = { approve: "Approvals", approvals: "Approvals", contain: "Contained", release: "Contained", consent: "Get started", domain: "Get started", domains: "Get started", members: "Members", keys: "Connect", billing: "Billing", delete: "Data deletion" };
 const LEVELS = ["low", "medium", "high", "critical"] as const;
 
 interface Io { out(s: string): void; err(s: string): void; env: Record<string, string | undefined>; sleep(ms: number): Promise<void>; now(): number; fetch?: typeof fetch }
 class Usage extends Error {}
+/** nothing of the customer's own was tested: never 0, with its own exit code */
+class Untested extends Error {}
+const DEMO_LINE = "DEMO CHECK: this runs on the Xtarwall sample app. It says nothing about your app and never lets a build pass.";
+/** The repository and commit this pipeline runs for. GitHub Actions only, as its variables name both for sure. On a pull request
+ *  GITHUB_SHA is a merge commit that GitHub made up, so the head commit is read from the event. */
+function pipeline(env: Io["env"]): { repo?: string; sha?: string } {
+  if (env.GITHUB_ACTIONS !== "true") { otherOrigin(env); return {}; }
+  const repo = env.GITHUB_REPOSITORY, event = env.GITHUB_EVENT_NAME ?? "", pr = event.startsWith("pull_request");
+  if (!pr && event !== "workflow_run") return { repo, sha: env.GITHUB_SHA };
+  let head: { sha?: unknown; repo?: { full_name?: unknown } | null } = {};
+  try {
+    const e = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH ?? "", "utf8"));
+    head = (pr ? e.pull_request?.head : { sha: e.workflow_run?.head_sha, repo: e.workflow_run?.head_repository }) ?? {};
+  } catch { /* said below */ }
+  sameOrigin(head.repo?.full_name, repo);
+  if (typeof head.sha !== "string") throw new Untested("The head commit of this change cannot be read.");
+  return { repo, sha: head.sha };
+}
+const UNREADABLE = "Where this change comes from cannot be read. A change from a fork is never run, so nothing was started.", FORK = "Code from a fork is never run.";
+function sameOrigin(from: unknown, to: unknown): void {
+  const name = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)+$/;
+  if (typeof from !== "string" || typeof to !== "string" || !name.test(from) || !name.test(to)) throw new Untested(UNREADABLE);
+  if (from.toLowerCase() !== to.toLowerCase()) throw new Untested(`This change comes from a fork (${from}). ${FORK}`);
+}
+/** the same look for the other pipelines (integrations/ci/xtarwall-run.sh has it too). The console asks the code host in any case. */
+function otherOrigin(e: Io["env"]): void {
+  if (e.CI_MERGE_REQUEST_IID || e.CI_PIPELINE_SOURCE === "merge_request_event") return sameOrigin(e.CI_MERGE_REQUEST_SOURCE_PROJECT_PATH, e.CI_MERGE_REQUEST_PROJECT_PATH);
+  if (e.CI_EXTERNAL_PULL_REQUEST_IID || e.CI_PIPELINE_SOURCE === "external_pull_request_event") return sameOrigin(e.CI_EXTERNAL_PULL_REQUEST_SOURCE_REPOSITORY, e.CI_EXTERNAL_PULL_REQUEST_TARGET_REPOSITORY);
+  const azure = e.SYSTEM_PULLREQUEST_PULLREQUESTID || e.BUILD_REASON === "PullRequest", azureFork = (e.SYSTEM_PULLREQUEST_ISFORK ?? "").toLowerCase();
+  const circle = e.CIRCLECI === "true", circleAt = e.CIRCLE_BRANCH || e.CIRCLE_TAG || "";
+  if ((azure && azureFork === "true") || (circle && (e.CIRCLE_PR_USERNAME || e.CIRCLE_PR_REPONAME || e.CIRCLE_PR_NUMBER || circleAt.startsWith("pull/"))) || (e.CHANGE_ID && e.CHANGE_FORK)) throw new Untested(`This change comes from a fork. ${FORK}`);
+  if ((azure && azureFork !== "false") || (circle && !circleAt) || (e.CHANGE_ID && !e.CHANGE_BRANCH) || e.BITBUCKET_PR_ID) throw new Untested(UNREADABLE);
+}
+/** repo and sha of this start, from the options or the pipeline. A merge commit given by hand on a pull request becomes its head. */
+function commitOf(env: Io["env"], repo?: string, sha?: string): { repo: string; sha: string } {
+  const p = pipeline(env), r = repo ?? p.repo, s = (sha && !(p.sha && sha.toLowerCase() === env.GITHUB_SHA) ? sha : p.sha ?? sha)?.toLowerCase();
+  if (!r || !s) throw new Untested("No repository or no commit is named. Add --repo owner/name and --sha with the full commit id. GitHub Actions gives both by itself. To try it on our sample app add --demo.");
+  if (!/^[0-9a-f]{40}$/.test(s)) throw new Untested("--sha must be the full commit id, 40 characters.");
+  return { repo: r, sha: s };
+}
 /** text from the API may not move the cursor or recolour the terminal */
 const clean = (v: unknown) => String(v ?? "").replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, " ");
 
@@ -62,16 +107,17 @@ function address(raw: string): string {
   if (u.username || u.password || (u.protocol !== "https:" && !(u.protocol === "http:" && local))) throw new Usage("--url must start with https:// (http:// only for this machine)");
   return u.origin;
 }
-/** 0, 1 or 2 for a finished run. Anything that is not a readable result is 2. */
+/** 0, 1, 2 or 4 for a finished run. Anything that is not a readable result is 2, a run in which no attack ran is 4. */
 export function verdict(r: Run, failOn: string): number {
   if (r.done !== true || r.result !== "available" || !r.findings || typeof r.findings.confirmed !== "number") return 2;
-  if (r.findings.confirmed === 0) return 0;
+  const none = (r.attacks as { ran?: unknown } | null | undefined)?.ran === 0; // not one attack ran: nothing was tested, whatever the counts say
+  if (r.findings.confirmed === 0) return none ? 4 : 0;
   if (failOn === "any") return 1;
   const by = (r.findings.bySeverity ?? {}) as Record<string, unknown>;
   const n = (k: string) => (typeof by[k] === "number" ? by[k] as number : NaN);
   const counted = [...LEVELS, "unrated"].reduce((a, k) => a + n(k), 0);
   if (counted !== r.findings.confirmed) return 1; // counts that do not add up are never a pass
-  return n("unrated") > 0 || LEVELS.slice(LEVELS.indexOf(failOn as typeof LEVELS[number])).some((k) => n(k) > 0) ? 1 : 0;
+  return n("unrated") > 0 || LEVELS.slice(LEVELS.indexOf(failOn as typeof LEVELS[number])).some((k) => n(k) > 0) ? 1 : none ? 4 : 0;
 }
 
 export async function main(argv: string[], io: Io): Promise<number> {
@@ -80,7 +126,7 @@ export async function main(argv: string[], io: Io): Promise<number> {
       try {
         return parseArgs({ args: argv, allowPositionals: true, strict: true, options: {
           json: { type: "boolean" }, help: { type: "boolean", short: "h" }, version: { type: "boolean" }, url: { type: "string" }, limit: { type: "string" }, offset: { type: "string" },
-          reason: { type: "string" }, watch: { type: "boolean" }, "fail-on": { type: "string" }, timeout: { type: "string" }, id: { type: "string" }, from: { type: "string" }, to: { type: "string" }, out: { type: "string" }, yes: { type: "boolean" }, seconds: { type: "string" } } });
+          reason: { type: "string" }, watch: { type: "boolean" }, "fail-on": { type: "string" }, timeout: { type: "string" }, id: { type: "string" }, repo: { type: "string" }, sha: { type: "string" }, demo: { type: "boolean" }, from: { type: "string" }, to: { type: "string" }, out: { type: "string" }, yes: { type: "boolean" }, seconds: { type: "string" } } });
       } catch (e) { throw new Usage(e instanceof Error ? e.message.split("\n")[0] : "wrong options"); }
     })();
     if (o.version) { io.out(VERSION); return 0; }
@@ -107,7 +153,7 @@ export async function main(argv: string[], io: Io): Promise<number> {
     const show = (v: unknown, text: () => string) => { io.out(o.json ? JSON.stringify(v, null, 2) : text()); return 0; };
     const raw = (v: unknown) => show(v, () => JSON.stringify(v, null, 2).replace(/[\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, " "));
 
-    const watch = async (id: string): Promise<number> => {
+    const watch = async (id: string, sha?: string): Promise<number> => {
       const end = io.now() + timeoutMin * 60_000;
       let last = "", misses = 0, pause = 15_000;
       for (;;) {
@@ -122,13 +168,16 @@ export async function main(argv: string[], io: Io): Promise<number> {
         }
         if (r) {
           if (r.done) {
-            const code = verdict(r, failOn);
+            // a demo check, or a check of another commit than the one asked for, is never a pass and never a finding of this app
+            const other = r.demo !== false || (sha !== undefined && r.sha !== sha), code = other ? 4 : verdict(r, failOn);
             if (o.json) io.out(JSON.stringify(r, null, 2));
             else {
               const by = Object.entries((r.findings?.bySeverity ?? {}) as Record<string, number>).filter(([, n]) => n > 0).map(([k, n]) => `${n} ${k}`).join(", ");
-              io.out(code === 2 ? `No result: ${clean(r.label)}. ${clean(r.text)} (${clean(r.resultReason ?? r.state)})` : `${clean(r.label)}. Proven findings: ${r.findings?.confirmed}${by ? ` (${by})` : ""}.`);
+              io.out(code === 2 ? `No result: ${clean(r.label)}. ${clean(r.text)} (${clean(r.resultReason ?? r.state)})` : `${clean(r.label)}. Proven findings: ${r.findings?.confirmed}${by ? ` (${by})` : ""}.${r.complete === false ? ` ${clean(r.text)}` : ""}`);
               if (r.consoleUrl) io.out(clean(r.consoleUrl));
             }
+            if (other) io.err(r.demo === true ? "STOPPED, your app was not tested: this was a demo check on the Xtarwall sample app." : `STOPPED: this result is not for ${sha ? `commit ${sha}` : "a commit"} of your app.`);
+            else if (code === 4) io.err("STOPPED, your commit was not tested: not one attack ran. Check that your app answers, then start a new check.");
             return code;
           }
           if (r.label !== last) { last = String(r.label ?? ""); io.err(`${clean(r.label)}...`); }
@@ -158,19 +207,34 @@ export async function main(argv: string[], io: Io): Promise<number> {
       }
       case "checks": { args(1, 2); if (a[1]) return raw(await x.getCheck({ id: a[1] })); const v = await x.listChecks(); return show(v, () => table(["CHECK", "HOST", "STATE", "OUTCOME", "QUEUED"], v.data.map((c) => [c.id, c.host, c.state, c.outcome, c.queuedAt]))); }
       case "check": {
-        args(3);
-        if (a[1] === "watch") return await watch(a[2]);
-        if (a[1] !== "start") throw new Usage('use "check start <host>" or "check watch <id>"');
+        args(2, 3);
+        if (a[1] === "watch") {
+          args(3);
+          // in a pipeline (or with --sha) the result must be for that commit
+          return await watch(a[2], o.sha ?? io.env.GITHUB_ACTIONS === "true" ? commitOf(io.env, o.repo ?? "-", o.sha).sha : undefined);
+        }
+        if (a[1] !== "start") throw new Usage('use "check start [host]" or "check watch <id>"');
+        if (o.demo && (o.repo || o.sha)) throw new Usage("--demo runs on our sample app, so it takes no --repo and no --sha");
+        if (o.demo && !a[2]) throw new Usage("a demo check needs a host");
+        if (o.demo) io.err(DEMO_LINE);
+        const src = o.demo ? null : commitOf(io.env, o.repo, o.sha);
         const startId = o.id ?? `cli-${randomUUID()}`;
-        const v = await x.startRun({ idempotencyKey: startId }, { host: a[2] }).catch((e: unknown) => {
+        const v = await x.startRun({ idempotencyKey: startId }, src ? { ...(a[2] ? { host: a[2] } : {}), ...src } : { host: a[2], demo: true }).catch((e: unknown) => {
           if (!(e instanceof XtarwallError) || e.status === 0) io.err(`The answer was lost. Try again with --id ${clean(startId)} so that no second check starts.`);
           throw e;
         });
         const id = v.data?.id;
         if (!id) { io.err("The console did not name the check it started."); return 2; }
-        if (!o.watch) return show(v, () => `${v.data?.replayed ? "Already started" : "Started"}: ${clean(id)}\nFollow it with: xtarwall check watch ${clean(id)}`);
-        io.err(`${v.data?.replayed ? "Already started" : "Started"}: ${clean(id)}`);
-        return await watch(id);
+        if (src && (v.data.demo !== false || v.data.sha !== src.sha)) throw new Untested(`The console did not confirm that it tests commit ${src.sha} of your app. Check ${clean(id)} may not count as a pass.`);
+        const what = `${v.data.replayed ? "Already started" : "Started"}: ${clean(id)}${src ? ` for ${clean(src.repo)} at commit ${src.sha}` : ""}`;
+        if (!o.watch) {
+          show(v, () => `${what}\nFollow it with: xtarwall check watch ${clean(id)}`);
+          if (!src) return 4;
+          io.err("NO RESULT YET: the check was only started, so this is not a pass (exit code 5). Add --watch to wait for the result.");
+          return 5;
+        }
+        io.err(what);
+        return await watch(id, src?.sha);
       }
       case "incidents": { args(1, 2); if (a[1]) return raw(await x.getIncident({ id: a[1] })); const v = await x.listIncidents(); return show(v, () => table(["INCIDENT", "OPENED", "LAST SEEN", "REQUESTS", "BLOCKED"], v.data.map((i) => [i.id, i.openedAt, i.lastSeenAt, i.events, i.blocked]))); }
       case "timelines": { args(1, 2); if (a[1]) return raw(await x.getIncidentTimeline({ id: a[1] })); const v = await x.listIncidentTimelines(); return show(v, () => table(["INCIDENT", "DETECTED", "STEPS"], v.data.map((t) => [t.id, t.detectedAt, t.entryCount]))); }
@@ -192,6 +256,8 @@ export async function main(argv: string[], io: Io): Promise<number> {
     }
   } catch (e) {
     if (e instanceof Usage) { io.err(`${e.message}\nRun xtarwall --help to see every command.`); return 2; }
+    if (e instanceof Untested) { io.err(`STOPPED, your commit was not tested: ${e.message}`); return 4; }
+    if (e instanceof XtarwallError && (e.code === "source_via_api_off" || e.code === "commit_required" || e.code === "commit_not_ours")) { io.err(`STOPPED, your commit was not tested: ${clean(e.message)}`); return 4; }
     if (e instanceof XtarwallError) { io.err(clean(e.message)); return 2; }
     io.err(`Could not reach the console${e instanceof Error && e.name === "TimeoutError" ? " in time" : ""}. Check the address and your connection.`);
     return 2;

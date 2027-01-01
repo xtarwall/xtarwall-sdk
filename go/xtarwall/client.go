@@ -21,9 +21,9 @@ import (
 
 const (
 	// SDKVersion is the version of this module.
-	SDKVersion = "0.1.0"
+	SDKVersion = "0.2.0"
 	// OpenAPISHA256 is the sha256 of the copy of the OpenAPI document this client was generated from (the served copy is laid out differently).
-	OpenAPISHA256 = "2f578207cac5483b42560d466d69deac40c5b59a5a9c8051de5e705b253313fd"
+	OpenAPISHA256 = "b409c36397c041f285210db7508616d9d4a19c2c5044cc4aea63cf9e5f60b1e7"
 	// GeneratorVersion is the version of the generator that wrote this file.
 	GeneratorVersion = "1.2.0"
 	// APIVersion is info.version of the OpenAPI document.
@@ -176,7 +176,7 @@ func (c *Client) do(ctx context.Context, method, path string, q url.Values, h ma
 	// net/http sends a request with an Idempotency-Key again when the connection drops; without GetBody it cannot
 	req.GetBody = nil
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "xtarwall-sdk-go/0.1.0")
+	req.Header.Set("User-Agent", "xtarwall-sdk-go/0.2.0")
 	for k, v := range c.Headers {
 		req.Header.Set(k, v)
 	}
@@ -530,6 +530,24 @@ func (c *Client) GetTransparencyLogConsistency(ctx context.Context, params GetTr
 	q.Set("first", strconv.Itoa(params.First))
 	if params.Second != nil {
 		q.Set("second", strconv.Itoa(*params.Second))
+	}
+	return c.do(ctx, "GET", path, q, h, nil, true)
+}
+
+// GetTransparencyLogStampParams are the query and header parameters of GetTransparencyLogStamp.
+type GetTransparencyLogStampParams struct {
+	TreeSize *int
+}
+
+// GetTransparencyLogStamp: Outside time stamp of one signed tree head. GET /api/v1/transparency-log/stamp.
+func (c *Client) GetTransparencyLogStamp(ctx context.Context, params *GetTransparencyLogStampParams) (json.RawMessage, error) {
+	path := "/api/v1/transparency-log/stamp"
+	q := url.Values{}
+	var h map[string]string
+	if params != nil {
+		if params.TreeSize != nil {
+			q.Set("treeSize", strconv.Itoa(*params.TreeSize))
+		}
 	}
 	return c.do(ctx, "GET", path, q, h, nil, true)
 }

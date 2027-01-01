@@ -11,9 +11,9 @@ import urllib.parse
 import urllib.request
 from typing import Any, Dict, Optional
 
-SDK_VERSION = "0.1.0"
+SDK_VERSION = "0.2.0"
 # sha256 of the copy of the OpenAPI document this client was generated from (the served copy is laid out differently)
-OPENAPI_SHA256 = "2f578207cac5483b42560d466d69deac40c5b59a5a9c8051de5e705b253313fd"
+OPENAPI_SHA256 = "b409c36397c041f285210db7508616d9d4a19c2c5044cc4aea63cf9e5f60b1e7"
 GENERATOR_VERSION = "1.2.0"
 API_VERSION = "1.0.0"
 DEFAULT_BASE_URL = "https://console.xtarwall.com"
@@ -133,7 +133,7 @@ class XtarwallClient:
         q = {k: _q(v) for k, v in (query or {}).items() if v is not None}
         if q:
             url += "?" + urllib.parse.urlencode(q)
-        h = {"Accept": "application/json", "User-Agent": "xtarwall-sdk-python/0.1.0"}
+        h = {"Accept": "application/json", "User-Agent": "xtarwall-sdk-python/0.2.0"}
         h.update(self._headers)
         for k, v in (headers or {}).items():
             if v is not None:
@@ -271,6 +271,10 @@ class XtarwallClient:
     def get_transparency_log_consistency(self, *, first: int, second: Optional[int] = None) -> Any:
         """Proof that the log only grew between two tree heads. GET /api/v1/transparency-log/consistency."""
         return self._request("GET", "/api/v1/transparency-log/consistency", query={"first": first, "second": second}, auth=True)
+
+    def get_transparency_log_stamp(self, *, tree_size: Optional[int] = None) -> Any:
+        """Outside time stamp of one signed tree head. GET /api/v1/transparency-log/stamp."""
+        return self._request("GET", "/api/v1/transparency-log/stamp", query={"treeSize": tree_size}, auth=True)
 
     def list_finding_mutes(self, *, all: Optional[str] = None) -> Any:
         """List muted findings. GET /api/v1/finding-mutes."""

@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { main, verdict } from "../src/cli.ts";
 
-const KEY = "xwk_" + "k".repeat(43), ID = "11111111-1111-4111-8111-111111111111";
+const KEY = "xwk_" + "k".repeat(43), ID = "11111111-1111-4111-8111-111111111111", SHA = "a".repeat(40);
 function run(argv: string[], answers: (url: URL, init: RequestInit) => [number, unknown], env: Record<string, string> = {}) {
   const out: string[] = [], calls: { url: URL; init: RequestInit }[] = []; let t = 0;
   const fetchImpl = (async (u: string, init: RequestInit) => { const url = new URL(u); calls.push({ url, init }); const [status, body] = answers(url, init); return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } }); }) as unknown as typeof fetch;
@@ -21,7 +21,7 @@ test("exit codes: 0 only for a finished check with a readable result and nothing
 });
 test("start and watch: one start, waits, survives a short fault, stops at a refusal and at the timeout", async () => {
   let n = 0;
-  const ok = await run(["check", "start", "app.example.com", "--watch"], (u, i) => i.method === "POST" ? [201, { data: { id: ID } }] : ++n === 1 ? [200, { data: { done: false, label: "Running" } }] : n === 2 ? [503, { error: { code: "unavailable", message: "x" } }] : [200, { data: finished(0, {}) }]);
+  const ok = await run(["check", "start", "app.example.com", "--repo", "acme/shop", "--sha", SHA, "--watch"], (u, i) => i.method === "POST" ? [201, { data: { id: ID, demo: false, sha: SHA } }] : ++n === 1 ? [200, { data: { done: false, label: "Running" } }] : n === 2 ? [503, { error: { code: "unavailable", message: "x" } }] : [200, { data: { ...finished(0, {}) as object, demo: false, sha: SHA } }]);
   assert.equal(ok.code, 0); assert.equal(ok.calls.filter((c) => c.init.method === "POST").length, 1);
   assert.equal((await run(["check", "watch", ID], () => [404, { error: { code: "not_found", message: "no such run" } }])).calls.length, 1);
   const slow = await run(["check", "watch", ID, "--timeout", "1"], () => [200, { data: { done: false, label: "Running" } }]); assert.equal(slow.code, 2); assert.match(slow.text, /Still running/);
